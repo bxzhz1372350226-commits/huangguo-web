@@ -30,6 +30,20 @@ function looksLikeImage(u) {
   return /\.(jpg|jpeg|png|webp)(\?|$)/i.test(u);
 }
 
+function imageType(b) {
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
+  if (b[0] === 0x52 && b[1] === 0x49) return 'image/webp';
+  if (b[0] === 0x47 && b[1] === 0x49) return 'image/gif';
+  return '';
+}
+
+function toDataUrl(bytes, type) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return 'data:' + type + ';base64,' + btoa(bin);
+}
+
 async function decryptCover(url) {
   if (!looksLikeImage(url)) return '';
   if (coverCache.has(url)) return coverCache.get(url);
@@ -37,18 +51,21 @@ async function decryptCover(url) {
     const r = await fetch(url);
     if (!r.ok) return '';
     const buf = new Uint8Array(await r.arrayBuffer());
-    if (!buf.length || buf.length % 16) return '';
+    if (!buf.length) return '';
+    // 有的封面已是明文图片（吃瓜封面/新 CDN），直接返回，不能再 AES 解密
+    const direct = imageType(buf);
+    if (direct) {
+      const dataUrl = toDataUrl(buf, direct);
+      coverCache.set(url, dataUrl);
+      return dataUrl;
+    }
+    if (buf.length % 16) return '';
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(IMG_KEY), 'AES-CBC', false, ['decrypt']);
     const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new TextEncoder().encode(IMG_IV) }, key, buf));
     const pad = plain[plain.length - 1];
     const body = (pad > 0 && pad <= 16 && plain.slice(-pad).every((x) => x === pad)) ? plain.slice(0, -pad) : plain;
-    let type = 'image/jpeg';
-    if (body[0] === 0x89 && body[1] === 0x50) type = 'image/png';
-    else if (body[0] === 0x52 && body[1] === 0x49) type = 'image/webp';
-    else if (body[0] === 0x47 && body[1] === 0x49) type = 'image/gif';
-    let bin = '';
-    for (let i = 0; i < body.length; i += 8192) bin += String.fromCharCode.apply(null, body.subarray(i, i + 8192));
-    const dataUrl = 'data:' + type + ';base64,' + btoa(bin);
+    const type = imageType(body) || 'image/jpeg';
+    const dataUrl = toDataUrl(body, type);
     coverCache.set(url, dataUrl);
     return dataUrl;
   } catch (e) { return ''; }
@@ -138,6 +155,12 @@ function shapeResponse(path, raw) {
     const items = list || [];
     return { list: items.map(fromTopicItem), total: pg.total || items.length, page: pg.page || 1, pagecount: pg.pages || 1, source: 'api' };
   }
+  // 专辑详情：/api/topics/{slug}，视频在 data.videos.items
+  if (/^\/topics\/[^\/]+$/.test(p)) {
+    const vids = (d.videos && Array.isArray(d.videos.items)) ? d.videos.items : [];
+    const vp = (d.videos && d.videos.pagination) || {};
+    return { list: vids.map(fromItem), total: vp.total || vids.length, page: vp.page || 1, pagecount: vp.pages || 1, source: 'api' };
+  }
   if (p === '/chigua' || p === '/posts') {
     const items = list || [];
     return { list: items.map(fromPostItem), total: pg.total || items.length, page: pg.page || 1, pagecount: pg.pages || 1, source: 'api' };
@@ -187,16 +210,18 @@ async function workerApi(path) {
 }
 
 // 源站 /api/topics 不认 slug，专辑内视频只能让 Worker 抓页面
+// 源站专辑视频接口是 /api/topics/{slug}，不是 /api/topics?slug=
 async function apiTopics(slug, page, size) {
   if (!slug) return api('/topics?page=' + page + '&size=' + size);
-  let direct = null;
+  const path = '/topics/' + encodeURIComponent(slug) + '?page=' + page + '&size=' + size;
   try {
-    direct = await api('/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size);
-  } catch (e) {}
-  const list = (direct && direct.list) || [];
-  const looksLikeTopicList = list.length > 0 && list.every((x) => String(x.vod_id || '').indexOf('topic_') === 0);
-  if (list.length && !looksLikeTopicList) return direct;
-  return workerApi('/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size);
+    const r = await fetch(SITE + '/api' + path, { headers: Object.assign({}, UA_HEADERS) });
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    return shapeResponse(path, await r.json());
+  } catch (e) {
+    // 源站失败再让 Worker 抓页面
+    return workerApi('/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size);
+  }
 }
 
 // ===== 数据归一化 =====
@@ -366,6 +391,7 @@ function bindCards(el) {
     c.onclick = () => {
       const id = c.dataset.id;
       if (/^topic_/.test(id)) location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
+      else if (/^archives_/.test(id)) location.href = 'post.html?id=' + encodeURIComponent(id.replace('archives_', ''));
       else location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=1';
     };
   });

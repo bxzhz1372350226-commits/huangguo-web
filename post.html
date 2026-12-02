@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>吃瓜详情 · 黄果解析</title>
+<link rel="stylesheet" href="style.css?v=20261203b">
+<style>
+.post-wrap{padding:18px clamp(16px,5vw,72px) 40px;max-width:900px;margin:0 auto}
+.post-wrap .back{font-size:12px;color:var(--muted);text-decoration:none}
+.post-wrap h1{font-size:22px;line-height:1.35;margin:12px 0 8px}
+.post-meta{color:var(--muted);font:11px "DM Mono",monospace;margin-bottom:14px}
+.post-cover{max-width:420px;margin:14px 0}
+.post-cover img{width:100%;height:auto;border-radius:6px;display:block}
+.post-video{width:100%;height:auto;max-height:80vh;background:#000;object-fit:contain;margin:12px 0;display:block}
+.post-content{line-height:1.9;color:#ddd;font-size:15px;word-break:break-word}
+.post-content img{max-width:100%;height:auto;display:block;margin:12px auto;border-radius:4px}
+.post-content p{margin:12px 0}
+.post-content a{color:#7cc4ff}
+.post-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+.post-tags span{font-size:11px;color:var(--muted);border:1px solid #333;border-radius:999px;padding:2px 8px}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>吃瓜详情</small></div></div>
+  <nav class="top-nav">
+    <a href="index.html">全部剧集</a>
+    <a href="ranks.html">排行榜</a>
+    <a href="topics.html">专辑专题</a>
+    <a class="active" href="chigua.html">黄果吃瓜</a>
+    <a href="api.html">接口</a>
+  </nav>
+</header>
+
+<main>
+  <article class="post-wrap">
+    <a class="back" href="chigua.html">← 返回吃瓜</a>
+    <h1 id="title">加载中…</h1>
+    <div class="post-meta" id="meta"></div>
+    <div class="post-cover" id="cover"></div>
+    <video id="video" class="post-video" controls playsinline preload="metadata" style="display:none"></video>
+    <div class="post-content" id="content"></div>
+    <div class="post-tags" id="tags"></div>
+  </article>
+</main>
+
+<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+
+<script src="https://huangguo-parser.13681235735.workers.dev/hls.js"></script>
+<script src="app.js?v=20261203b"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+function qs(k, d) { const v = new URLSearchParams(location.search).get(k); return v === null ? d : v; }
+function safeUrl(u) {
+  if (!u) return '';
+  const s = String(u).trim();
+  if (/^(javascript|vbscript|data):/i.test(s)) return '';
+  return mediaUrl(s);
+}
+// 源站正文是原始 HTML，必须去掉脚本、内联事件和危险链接
+function sanitize(root) {
+  root.querySelectorAll('script,iframe,object,embed,style,link,meta').forEach((n) => n.remove());
+  root.querySelectorAll('*').forEach((n) => {
+    for (const a of Array.from(n.attributes)) {
+      if (/^on/i.test(a.name)) n.removeAttribute(a.name);
+    }
+    if (n.tagName === 'IMG') {
+      const src = safeUrl(n.getAttribute('src') || n.getAttribute('data-src'));
+      if (!src || /cover-placeholder/i.test(src)) { n.remove(); return; }
+      n.setAttribute('src', src);
+      n.setAttribute('loading', 'lazy');
+      n.removeAttribute('srcset');
+      n.removeAttribute('sizes');
+    } else if (n.tagName === 'A') {
+      const href = safeUrl(n.getAttribute('href'));
+      if (href) {
+        n.setAttribute('href', href);
+        n.setAttribute('target', '_blank');
+        n.setAttribute('rel', 'noreferrer');
+      } else {
+        n.removeAttribute('href');
+      }
+    } else if (n.tagName === 'VIDEO') {
+      n.setAttribute('controls', '');
+      const src = safeUrl(n.getAttribute('src'));
+      if (src) n.setAttribute('src', src);
+    }
+  });
+}
+async function init() {
+  const id = qs('id', '');
+  if (!id) { $('#title').textContent = '缺少吃瓜 ID'; return; }
+  try {
+    const r = await fetch('https://huangguoai.io/api/posts/' + encodeURIComponent(id), {
+      headers: { 'Accept': 'application/json, text/plain, */*' }
+    });
+    if (!r.ok) throw Error('HTTP ' + r.status);
+    const j = await r.json();
+    const d = (j && j.data) || {};
+    if (!d.id && !d.title) throw Error('内容不存在或已删除');
+    const title = cleanTitle(d.title || '吃瓜');
+    document.title = title + ' · 吃瓜 · 黄果解析';
+    $('#title').textContent = title;
+    $('#meta').textContent = d.publish_time || d.created_at || '';
+    $('#tags').innerHTML = (Array.isArray(d.tags) ? d.tags : []).map((t) => '<span>' + esc(t) + '</span>').join('');
+    if (d.cover) $('#cover').innerHTML = imgTag(d.cover, title);
+    if (d.video_url) {
+      const v = $('#video');
+      v.style.display = '';
+      if (/\.m3u8(\?|$)/i.test(d.video_url) && window.Hls && window.Hls.isSupported()) {
+        const h = new window.Hls();
+        h.loadSource(d.video_url);
+        h.attachMedia(v);
+      } else {
+        v.src = d.video_url;
+      }
+    }
+    const box = document.createElement('div');
+    box.innerHTML = d.content || ('<p>' + esc(d.desc || '暂无内容') + '</p>');
+    sanitize(box);
+    $('#content').appendChild(box);
+  } catch (e) {
+    $('#title').textContent = '加载失败';
+    $('#content').innerHTML = '<p>' + esc(String(e.message || e)) + '</p>';
+  }
+}
+init();
+</script>
+</body>
+</html>
