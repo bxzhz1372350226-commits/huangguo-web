@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>播放 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261113b">
-<link rel="stylesheet" href="play.css?v=20261113b">
+<link rel="stylesheet" href="style.css?v=20261203a">
+<link rel="stylesheet" href="play.css?v=20261203a">
 </head>
 <body class="play-body">
 <header class="topbar">
@@ -75,7 +75,7 @@
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
 <script src="https://huangguo-parser.13681235735.workers.dev/hls.js"></script>
-<script src="app.js?v=20261113b"></script>
+<script src="app.js?v=20261203a"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
@@ -85,7 +85,11 @@ function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function qs(k,d){const v=new URLSearchParams(location.search).get(k);return v===null?d:v}
 function fmtDur(s){s=Math.round(Number(s)||0);if(!s)return '-';const m=Math.floor(s/60),r=s%60;return m?m+' 分 '+r+' 秒':r+' 秒';}
 
-function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}}
+function destroyPlayer(){
+  if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}
+  const v=$('#video');
+  if(v){try{v.removeAttribute('src');v.load()}catch(e){}}
+}
 function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
 function setWarn(html){$('#warn').innerHTML=html||''}
 
@@ -175,6 +179,12 @@ function playStream(direct, fallback, triedFallback){
   const video=$('#video');
   destroyPlayer();
   $('#player-loading').style.display='none';
+  if(/\.mp4(\?|$)/i.test(direct)){
+    video.src=direct;
+    setPlayerStatus('MP4 播放');
+    try{video.play().catch(()=>{});}catch(e){}
+    return;
+  }
   if(!window.Hls||!window.Hls.isSupported()){
     if(video.canPlayType('application/vnd.apple.mpegurl')){
       video.src=direct;setPlayerStatus('原生 HLS 播放');
@@ -220,13 +230,27 @@ async function loadEpisode(ep,push){
   setWarn('');
   $('#player-loading').style.display='';
   try{
-    // 播放地址只能经 Worker 取：源站加密端点拦截了 github.io 的 Origin
-    const d=await getPlay(DATA.id, DATA.ep);
+    let d;
+    if(String(DATA.id).indexOf('archives_')===0){
+      // 吃瓜是文章，Worker 详情已经带回直链，直接播放，不能再走 /api/play
+      const item=(DATA.episodes||[]).find(e=>String(e.ep)===String(DATA.ep));
+      if(!item||!item.url)throw Error('该内容没有可播放视频');
+      d={url:item.url,proxy:'',source:'archives',declaredDuration:0};
+    }else{
+      // 播放地址只能经 Worker 取：源站加密端点拦截了 github.io 的 Origin
+      d=await getPlay(DATA.id, DATA.ep);
+    }
     if(!d.url)throw Error('未取到播放地址');
     $('#btn-source').href=d.url;
-    const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
+    const label=d.source==='dx150'?'加密接口':(d.source==='archives'?'吃瓜页面':'页面数据');
+    const parts=['数据源 '+label];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
+    if(!/\.(m3u8|mp4)(\?|$)/i.test(d.url)){
+      $('#player-loading').style.display='none';
+      setPlayerStatus('该内容为外部播放页，请点右上角“原始地址”打开');
+      return;
+    }
     playStream(d.url, d.proxy || null, false);
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');

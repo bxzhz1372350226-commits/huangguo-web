@@ -78,6 +78,12 @@ async function signHeaders(pathWithQuery) {
 function mediaUrl(p) {
   if (!p) return '';
   if (/^https?:\/\//i.test(p)) return p;
+  // Worker 列表返回的封面是 /media?url=<原始地址>，这里取回原始地址交给浏览器解密。
+  // 若直接把 /media 当图片地址，会拿到已解密的图，再走 AES 解密反而失败。
+  const m = /^\/media\?url=(.+)$/i.exec(p);
+  if (m) {
+    try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
+  }
   if (p.charAt(0) === '/') return SITE + p;
   return p;
 }
@@ -123,14 +129,28 @@ function shapeResponse(path, raw) {
   if (p === '/' || p === '/categories') return raw;
   const d = raw && raw.data;
   if (!d) return raw;
+  const pg = d.pagination || {};
+  const list = Array.isArray(d.items) ? d.items : null;
   // 详情：包成 list
   if (/^\/detail\//.test(p)) return { list: [fromItem(d)], total: 1 };
-  // 分类 / 搜索 / 榜单：items -> list
-  if (d.items) {
-    const pg = d.pagination || {};
-    return { list: d.items.map(fromItem), total: pg.total || 0, page: pg.page || 1 };
+  // 专题、吃瓜、榜单的字段与普通视频不同，必须分别映射，否则 ID 会错
+  if (p === '/topics') {
+    const items = list || [];
+    return { list: items.map(fromTopicItem), total: pg.total || items.length, page: pg.page || 1, pagecount: pg.pages || 1, source: 'api' };
   }
-  if (d.id) return { list: [fromItem(d)], total: 1 };
+  if (p === '/chigua' || p === '/posts') {
+    const items = list || [];
+    return { list: items.map(fromPostItem), total: pg.total || items.length, page: pg.page || 1, pagecount: pg.pages || 1, source: 'api' };
+  }
+  if (/^\/ranks\//.test(p)) {
+    const items = list || [];
+    return { list: items.map(fromRankItem), total: items.length, page: 1, pagecount: 1, source: 'api' };
+  }
+  // 分类 / 搜索：items -> list
+  if (list) {
+    return { list: list.map(fromItem), total: pg.total || 0, page: pg.page || 1, pagecount: pg.pages || 1, source: 'api' };
+  }
+  if (d.id != null) return { list: [fromItem(d)], total: 1 };
   return raw;
 }
 
@@ -141,13 +161,42 @@ async function api(path, options) {
   try {
     const r = await fetch(url, Object.assign({ headers: Object.assign({}, UA_HEADERS) }, options || {}));
     if (!r.ok) throw Error('HTTP ' + r.status);
-    return shapeResponse(path, await r.json());
+    const shaped = shapeResponse(path, await r.json());
+    // 详情返回空对象时也要回落 Worker，吃瓜(archives_)只能由 Worker 抓页面
+    if (/^\/detail\//.test(path)) {
+      const item = shaped && shaped.list && shaped.list[0];
+      if (!item || !item.vod_id || item.vod_id === 'undefined') throw Error('empty detail');
+    }
+    return shaped;
   } catch (e) {
-    // 直连失败才回落 Worker，路径用原始的 Worker 风格
-    const r2 = await fetch(WORKER + '/api' + path, Object.assign({ headers: Object.assign({}, UA_HEADERS) }, options || {}));
+    // 直连失败才回落 Worker；Worker 校验时间窗口签名，兜底请求也必须带
+    const sig = await signHeaders('/api' + path);
+    const headers = Object.assign({}, UA_HEADERS, sig, (options && options.headers) || {});
+    const r2 = await fetch(WORKER + '/api' + path, Object.assign({}, options || {}, { headers }));
     if (!r2.ok) throw e;
     return await r2.json();
   }
+}
+
+// 直接调用 Worker（需要签名的场景：专辑内视频、吃瓜详情兜底）
+async function workerApi(path) {
+  const sig = await signHeaders('/api' + path);
+  const r = await fetch(WORKER + '/api' + path, { headers: Object.assign({}, UA_HEADERS, sig) });
+  if (!r.ok) throw Error('worker HTTP ' + r.status);
+  return await r.json();
+}
+
+// 源站 /api/topics 不认 slug，专辑内视频只能让 Worker 抓页面
+async function apiTopics(slug, page, size) {
+  if (!slug) return api('/topics?page=' + page + '&size=' + size);
+  let direct = null;
+  try {
+    direct = await api('/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size);
+  } catch (e) {}
+  const list = (direct && direct.list) || [];
+  const looksLikeTopicList = list.length > 0 && list.every((x) => String(x.vod_id || '').indexOf('topic_') === 0);
+  if (list.length && !looksLikeTopicList) return direct;
+  return workerApi('/topics?slug=' + encodeURIComponent(slug) + '&page=' + page + '&size=' + size);
 }
 
 // ===== 数据归一化 =====
@@ -171,16 +220,72 @@ function remarksOf(it) {
 }
 
 function fromItem(it) {
+  const src = it || {};
+  const eps = Array.isArray(src.episodes) ? src.episodes : [];
+  const tags = Array.isArray(src.tags)
+    ? src.tags.filter(Boolean).map(String)
+    : (src.tags ? String(src.tags).split(/[\s,]+/).filter(Boolean) : []);
   return {
-    vod_id: String(it.id),
-    vod_name: cleanTitle(it.title),
-    vod_pic: mediaUrl(it.cover || ''),
-    vod_remarks: remarksOf(it),
-    vod_score: it.score || '',
-    vod_desc: it.description || '',
-    episode_count: Number(it.episode_count || 0),
-    total_episodes: Number(it.total_episodes || 0),
-    is_finished: !!it.is_finished
+    vod_id: String(src.id == null ? '' : src.id),
+    vod_name: cleanTitle(src.title),
+    vod_pic: mediaUrl(src.cover || ''),
+    vod_remarks: remarksOf(src),
+    vod_score: src.score || '',
+    vod_desc: src.description || '',
+    episode_count: Number(src.episode_count || 0),
+    total_episodes: Number(src.total_episodes || 0),
+    is_finished: !!src.is_finished,
+    // 播放页需要：选集、标签、热度等
+    episodes: eps.map((e) => {
+      const n = String(e.ep_num == null ? (e.ep == null ? '' : e.ep) : e.ep_num);
+      return { ep: n, title: e.title || ('第' + n + '集'), duration: e.duration || 0, url: e.url || '' };
+    }),
+    vod_tags: tags,
+    vod_episode_count: Number(src.episode_count || src.total_episodes || eps.length || 0),
+    vod_finished: !!src.is_finished,
+    vod_original: !!src.is_original,
+    vod_year: src.year || (src.created_at ? String(src.created_at).slice(0, 4) : ''),
+    vod_author: (src.author && src.author.name) ? src.author.name : '',
+    vod_hot: (src.counts && src.counts.hot) ? src.counts.hot : (src.hot || ''),
+    vod_created: src.created_at || ''
+  };
+}
+
+// 排行榜项只有 video_id，没有 id
+function fromRankItem(it) {
+  const src = it || {};
+  const x = fromItem(src);
+  x.vod_id = String(src.video_id == null ? (src.id == null ? '' : src.id) : src.video_id);
+  const bits = [];
+  if (src.rank) bits.push('#' + src.rank);
+  if (src.metric_label) bits.push(src.metric_label + (src.metric_value || ''));
+  if (bits.length) x.vod_remarks = bits.join(' ') + (x.vod_remarks ? ' · ' + x.vod_remarks : '');
+  return x;
+}
+
+// 专题项要带 topic_ 前缀，点击才会进入专辑
+function fromTopicItem(t, i) {
+  const src = t || {};
+  const slug = src.slug || src.id || i;
+  return {
+    vod_id: 'topic_' + slug,
+    vod_name: cleanTitle(src.title || ''),
+    vod_pic: mediaUrl(src.cover || ''),
+    vod_remarks: (src.video_count || src.count || 0) + ' 部',
+    vod_desc: src.intro || ''
+  };
+}
+
+// 吃瓜项是 posts，不是视频，详情要走 archives_
+function fromPostItem(p, i) {
+  const src = p || {};
+  return {
+    vod_id: 'archives_' + (src.id == null ? i : src.id),
+    vod_name: cleanTitle(src.title || src.desc || '吃瓜'),
+    vod_pic: mediaUrl(src.cover || ''),
+    vod_remarks: src.created_at || (src.hot ? '热度 ' + src.hot : '吃瓜'),
+    vod_tags: Array.isArray(src.tags) ? src.tags : [],
+    vod_desc: src.desc || ''
   };
 }
 

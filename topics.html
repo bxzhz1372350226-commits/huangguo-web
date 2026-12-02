@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>专辑专题 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261113b">
+<link rel="stylesheet" href="style.css?v=20261203a">
 </head>
 <body>
 <header class="topbar">
@@ -39,7 +39,7 @@
 
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="app.js?v=20261113b"></script>
+<script src="app.js?v=20261203a"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const STATE = { slug: '', title: '', page: 0, pages: 1, total: 0, loading: false, topics: [] };
@@ -53,8 +53,8 @@ async function loadPage(reset) {
   try {
     const next = reset ? 1 : STATE.page + 1;
     const d = STATE.slug
-      ? await api('/topics?slug=' + encodeURIComponent(STATE.slug) + '&page=' + next + '&size=' + PAGE_SIZE)
-      : await api('/topics?size=' + PAGE_SIZE);
+      ? await apiTopics(STATE.slug, next, PAGE_SIZE)
+      : await api('/topics?page=' + next + '&size=' + PAGE_SIZE);
     const list = d.list || [];
     STATE.page = d.page || next;
     STATE.pages = d.pagecount || 1;
