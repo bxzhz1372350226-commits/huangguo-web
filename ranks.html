@@ -23,7 +23,7 @@
   <section class="hero compact">
     <div class="eyebrow">RANKS · 排行榜</div>
     <h1>榜单</h1>
-    <p>热播榜、推荐榜、潜力榜，每页 50 条。</p>
+    <p>热播榜、推荐榜、潜力榜，源站固定提供前 20 名。</p>
   </section>
 
   <section class="panel" id="sec-ranks">
@@ -61,10 +61,8 @@ async function loadPage(reset) {
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', gridHtml(list));
     bindCards(grid);
-    setStatus($('#status'), `共 ${STATE.total} 条 · 已显示 ${grid.querySelectorAll('.card').length} 条 · 第 ${STATE.page}/${STATE.pages} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages ? '<div class="done">已加载全部内容</div>' : '<button id="more">加载更多（50 条）</button>';
-    const more = $('#more');
-    if (more) more.onclick = () => loadPage(false);
+    setStatus($('#status'), `共 ${STATE.total} 条 · 第 ${STATE.page}/${STATE.pages} 页 · 源站榜单固定前 20 名，不支持翻页`);
+    $('#load-more').innerHTML = '<div class="done">榜单仅提供前 20 名，想看更多请去 <a href="index.html?sort=hot">全部剧集（热播）</a></div>';
   } catch (e) {
     setStatus($('#status'), '加载失败，请稍后重试。');
   } finally {

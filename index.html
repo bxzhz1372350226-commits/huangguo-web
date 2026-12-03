@@ -47,7 +47,9 @@
 <script src="app.js?v=20261203b"></script>
 <script>
 const $ = (s) => document.querySelector(s);
-const STATE = { cat: 'ai-duanju', sort: 'latest', page: 0, pages: 1, total: 0, loading: false, searching: false, query: '' };
+const SORT_KEYS = ['latest', 'hot', 'original', 'random'];
+const initialSort = new URLSearchParams(location.search).get('sort') || 'latest';
+const STATE = { cat: 'ai-duanju', sort: SORT_KEYS.indexOf(initialSort) >= 0 ? initialSort : 'latest', page: 0, pages: 1, total: 0, loading: false, searching: false, query: '' };
 
 async function loadPage(reset) {
   if (STATE.loading) return;
